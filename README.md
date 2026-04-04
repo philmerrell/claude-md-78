@@ -28,8 +28,9 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 # Install dependencies
 uv sync
 
-# Set your API key
-export ANTHROPIC_API_KEY="sk-ant-..."
+# Set your API key in .env
+cp .env.example .env
+# Edit .env and add your key
 ```
 
 ## Usage
@@ -48,23 +49,27 @@ You'll see a visual grid of the pattern, confirm, and it plays on the RD-78.
 
 ## MIDI Note Map
 
-| Voice        | MIDI Note | Note Name |
-|--------------|-----------|-----------|
-| Bass Drum    | 36        | C2        |
-| Snare        | 38        | D2        |
-| Clap         | 39        | D#2       |
-| Rim Shot     | 37        | C#2       |
-| Metallic     | 56        | G#3       |
-| Maracas      | 70        | A#4       |
-| Tambourine   | 54        | F#3       |
-| Guiro        | 73        | C#5       |
-| Clave        | 75        | D#5       |
-| Cowbell      | 56        | G#3       |
-| Low Conga    | 64        | E4        |
-| Low Bongo    | 61        | C#4       |
-| High Bongo   | 60        | C4        |
+Sends on MIDI Channel 1. Note mapping from the [RD-78 MIDI implementation](http://notebook.zoeblade.com/Behringer_RD_MIDI_map.html):
 
-These follow the General MIDI drum layout. If your RD-78 responds differently, adjust the `DRUM_MAP` dictionary in the script. Refer to the MIDI implementation chart in the RD-78 manual.
+| Voice        | MIDI Note |
+|--------------|-----------|
+| Bass Drum    | 36        |
+| Rim Shot     | 37        |
+| Handclap     | 39        |
+| Snare        | 40        |
+| Hi-Hat       | 46        |
+| Cymbal       | 49        |
+| Tambourine   | 54        |
+| Cowbell      | 56        |
+| High Bongo   | 60        |
+| Low Bongo    | 61        |
+| Low Conga    | 64        |
+| Maracas      | 70        |
+| Guiro        | 73        |
+| Claves       | 75        |
+| Metallic     | 80        |
+
+If your RD-78 responds differently (e.g., custom mappings via SynthTribe), adjust the `DRUM_MAP` dictionary in the script.
 
 ## Troubleshooting
 
