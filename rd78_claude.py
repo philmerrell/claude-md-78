@@ -9,6 +9,7 @@ Requirements:
 Usage:
     python rd78_claude.py
     python rd78_claude.py --play patterns/kick-kick-snare.json --loops 4
+    python rd78_claude.py --play patterns/kick-kick-snare.json --button
 """
 
 import argparse
@@ -47,7 +48,8 @@ DRUM_MAP = {
 
 MIDI_CHANNEL = 0  # Channel 1 (0-indexed)
 
-STEPS = 16  # 16-step sequencer
+STEPS_PER_BEAT = 4  # default step is a 16th note
+CLOCKS_PER_BEAT = 24  # MIDI clock rate
 
 PATTERNS_DIR = Path(__file__).resolve().parent / "patterns"
 
@@ -64,9 +66,10 @@ def list_midi_ports():
     return ports
 
 
-def find_rd78_port():
-    """Try to auto-detect the RD-78 port by name."""
-    ports = mido.get_output_names()
+def find_rd78_port(ports: list | None = None):
+    """Try to auto-detect the RD-78 by name (searches output ports by default)."""
+    if ports is None:
+        ports = mido.get_output_names()
     for port in ports:
         if "RD" in port or "Behringer" in port or "rd78" in port.lower():
             return port
@@ -129,10 +132,23 @@ Use 1-127 instead of just 1 to indicate accent/velocity if helpful."""
         raise
 
 
+def pattern_length(pattern: dict) -> int:
+    """Return the number of steps, checking that every voice has the same number."""
+    lengths = {len(steps) for steps in pattern.values()}
+    if len(lengths) != 1 or 0 in lengths:
+        raise ValueError(f"Every voice needs the same number of steps (found {sorted(lengths)})")
+    return lengths.pop()
+
+
 def print_pattern(pattern: dict):
     """Print the pattern in a readable grid."""
-    print("\n  Step:      1 2 3 4  5 6 7 8  9 0 1 2  3 4 5 6")
-    print("  " + "─" * 48)
+    header = ""
+    for i in range(pattern_length(pattern)):
+        if i % 4 == 0 and i > 0:
+            header += " "
+        header += f"{(i + 1) % 10} "
+    print(f"\n  {'Step:':<12} {header.rstrip()}")
+    print("  " + "─" * (13 + len(header)))
     for voice, steps in pattern.items():
         hits = ""
         for i, s in enumerate(steps):
@@ -142,9 +158,22 @@ def print_pattern(pattern: dict):
         print(f"  {voice:<12} {hits}")
 
 
-def send_pattern(pattern: dict, bpm: float, port_name: str, loops: int = 2):
+def step_notes(pattern: dict, step: int) -> list:
+    """Return the (note, velocity) pairs that hit on a step."""
+    notes = []
+    for voice, steps in pattern.items():
+        velocity = steps[step]
+        note = DRUM_MAP.get(voice)
+        if velocity and note:
+            notes.append((note, min(int(velocity * 1.27) if velocity > 1 else 100, 127)))
+    return notes
+
+
+def send_pattern(pattern: dict, bpm: float, port_name: str, loops: int = 2,
+                 steps_per_beat: int = STEPS_PER_BEAT):
     """Send the pattern to the RD-78 via MIDI."""
-    step_duration = 60 / bpm / 4  # 16th note duration in seconds
+    step_duration = 60 / bpm / steps_per_beat  # seconds
+    length = pattern_length(pattern)
 
     print(f"\n🥁 Sending pattern to RD-78 at {bpm} BPM ({loops} loops)...")
     print("   Press Ctrl+C to stop early.\n")
@@ -154,38 +183,65 @@ def send_pattern(pattern: dict, bpm: float, port_name: str, loops: int = 2):
         start = time.perf_counter()
         for loop in range(loops):
             print(f"   Loop {loop + 1}/{loops}")
-            for step in range(STEPS):
-                for voice, steps in pattern.items():
-                    velocity = steps[step]
-                    if velocity:
-                        note = DRUM_MAP.get(voice)
-                        if note:
-                            # Note on
-                            port.send(mido.Message(
-                                'note_on',
-                                channel=MIDI_CHANNEL,
-                                note=note,
-                                velocity=min(int(velocity * 1.27) if velocity > 1 else 100, 127)
-                            ))
+            for step in range(length):
+                notes = step_notes(pattern, step)
+                for note, velocity in notes:
+                    port.send(mido.Message('note_on', channel=MIDI_CHANNEL, note=note, velocity=velocity))
 
                 # Short note duration then note off
                 time.sleep(0.02)
-                for voice, steps in pattern.items():
-                    if steps[step] and DRUM_MAP.get(voice):
-                        port.send(mido.Message(
-                            'note_off',
-                            channel=MIDI_CHANNEL,
-                            note=DRUM_MAP[voice],
-                            velocity=0
-                        ))
+                for note, _ in notes:
+                    port.send(mido.Message('note_off', channel=MIDI_CHANNEL, note=note, velocity=0))
 
                 # Wait until the next step is due
-                next_step = start + (loop * STEPS + step + 1) * step_duration
+                next_step = start + (loop * length + step + 1) * step_duration
                 remaining = next_step - time.perf_counter()
                 if remaining > 0:
                     time.sleep(remaining)
 
     print("\n✅ Done!")
+
+
+def follow_button(pattern: dict, in_name: str, out_name: str,
+                  steps_per_beat: int = STEPS_PER_BEAT):
+    """Play the pattern whenever the RD-78 is running, in time with its MIDI clock."""
+    print("\n🎛  Press start/stop on the RD-78 to play. Its tempo control sets the speed.")
+    print("   Select an empty pattern on the RD-78, or its own pattern will play too.")
+    print("   Press Ctrl+C to quit.\n")
+
+    clocks_per_step = CLOCKS_PER_BEAT // steps_per_beat
+    length = pattern_length(pattern)
+    playing = False
+    tick = 0
+    sounding = []
+
+    with mido.open_input(in_name) as inp, mido.open_output(out_name) as out:
+        def release():
+            for note in sounding:
+                out.send(mido.Message('note_off', channel=MIDI_CHANNEL, note=note, velocity=0))
+            sounding.clear()
+
+        try:
+            for msg in inp:
+                if msg.type in ("start", "continue"):
+                    if msg.type == "start":
+                        tick = 0
+                    playing = True
+                    print("   ▶ Start")
+                elif msg.type == "stop":
+                    playing = False
+                    release()
+                    print("   ■ Stop")
+                elif msg.type == "clock" and playing:
+                    if tick % clocks_per_step == 0:
+                        for note, velocity in step_notes(pattern, tick // clocks_per_step % length):
+                            out.send(mido.Message('note_on', channel=MIDI_CHANNEL, note=note, velocity=velocity))
+                            sounding.append(note)
+                    else:
+                        release()
+                    tick += 1
+        finally:
+            release()
 
 
 def save_pattern(name: str, pattern: dict, bpm: float) -> Path:
@@ -210,7 +266,11 @@ def main():
     parser = argparse.ArgumentParser(description="Play drum patterns on the RD-78.")
     parser.add_argument("--play", metavar="FILE", help="play a saved pattern (JSON) without calling Claude")
     parser.add_argument("--loops", type=int, default=2, help="loops for --play (default: 2)")
+    parser.add_argument("--button", action="store_true",
+                        help="with --play: start and stop using the RD-78's own button, at its tempo")
     args = parser.parse_args()
+    if args.button and not args.play:
+        parser.error("--button needs --play FILE")
 
     print("╔══════════════════════════════════════╗")
     print("║   Claude → Behringer RD-78 MIDI POC  ║")
@@ -232,9 +292,19 @@ def main():
     if args.play:
         with open(args.play) as f:
             saved = json.load(f)
+        steps_per_beat = saved.get("steps_per_beat", STEPS_PER_BEAT)
+        if steps_per_beat not in (1, 2, 3, 4, 6, 8, 12):
+            parser.error("steps_per_beat must be 1, 2, 3, 4, 6, 8 or 12")
         print_pattern(saved["pattern"])
         try:
-            send_pattern(saved["pattern"], saved["bpm"], port_name, args.loops)
+            if args.button:
+                in_name = find_rd78_port(mido.get_input_names())
+                if not in_name:
+                    print("Can't find the RD-78's MIDI input, so its button can't be read.")
+                    return
+                follow_button(saved["pattern"], in_name, port_name, steps_per_beat)
+            else:
+                send_pattern(saved["pattern"], saved["bpm"], port_name, args.loops, steps_per_beat)
         except KeyboardInterrupt:
             print("\nStopped.")
         return
