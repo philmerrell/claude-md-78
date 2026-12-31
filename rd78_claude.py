@@ -8,10 +8,15 @@ Requirements:
 
 Usage:
     python rd78_claude.py
+    python rd78_claude.py --play patterns/kick-kick-snare.json --loops 4
 """
 
+import argparse
 import json
+import re
 import time
+from pathlib import Path
+
 import mido
 import anthropic
 from dotenv import load_dotenv
@@ -43,6 +48,8 @@ DRUM_MAP = {
 MIDI_CHANNEL = 0  # Channel 1 (0-indexed)
 
 STEPS = 16  # 16-step sequencer
+
+PATTERNS_DIR = Path(__file__).resolve().parent / "patterns"
 
 
 def list_midi_ports():
@@ -135,7 +142,7 @@ def print_pattern(pattern: dict):
         print(f"  {voice:<12} {hits}")
 
 
-def send_pattern(pattern: dict, bpm: int, port_name: str, loops: int = 2):
+def send_pattern(pattern: dict, bpm: float, port_name: str, loops: int = 2):
     """Send the pattern to the RD-78 via MIDI."""
     step_duration = 60 / bpm / 4  # 16th note duration in seconds
 
@@ -143,11 +150,11 @@ def send_pattern(pattern: dict, bpm: int, port_name: str, loops: int = 2):
     print("   Press Ctrl+C to stop early.\n")
 
     with mido.open_output(port_name) as port:
+        # Schedule every step from one start time so sleep overshoot can't add up
+        start = time.perf_counter()
         for loop in range(loops):
             print(f"   Loop {loop + 1}/{loops}")
             for step in range(STEPS):
-                t_start = time.time()
-
                 for voice, steps in pattern.items():
                     velocity = steps[step]
                     if velocity:
@@ -172,16 +179,39 @@ def send_pattern(pattern: dict, bpm: int, port_name: str, loops: int = 2):
                             velocity=0
                         ))
 
-                # Wait remainder of step
-                elapsed = time.time() - t_start
-                remaining = step_duration - elapsed
+                # Wait until the next step is due
+                next_step = start + (loop * STEPS + step + 1) * step_duration
+                remaining = next_step - time.perf_counter()
                 if remaining > 0:
                     time.sleep(remaining)
 
     print("\n✅ Done!")
 
 
+def save_pattern(name: str, pattern: dict, bpm: float) -> Path:
+    """Save a pattern as JSON in patterns/, without overwriting an existing file."""
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "groove"
+    rows = ",\n".join(f"    {json.dumps(v)}: {json.dumps(s)}" for v, s in pattern.items())
+    text = f'{{\n  "bpm": {json.dumps(bpm)},\n  "pattern": {{\n{rows}\n  }}\n}}\n'
+
+    PATTERNS_DIR.mkdir(exist_ok=True)
+    n = 1
+    while True:
+        path = PATTERNS_DIR / (f"{slug}.json" if n == 1 else f"{slug}-{n}.json")
+        try:
+            with open(path, "x") as f:
+                f.write(text)
+            return path
+        except FileExistsError:
+            n += 1
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Play drum patterns on the RD-78.")
+    parser.add_argument("--play", metavar="FILE", help="play a saved pattern (JSON) without calling Claude")
+    parser.add_argument("--loops", type=int, default=2, help="loops for --play (default: 2)")
+    args = parser.parse_args()
+
     print("╔══════════════════════════════════════╗")
     print("║   Claude → Behringer RD-78 MIDI POC  ║")
     print("╚══════════════════════════════════════╝")
@@ -198,6 +228,16 @@ def main():
     else:
         idx = int(input("\nEnter port number to use: "))
         port_name = ports[idx]
+
+    if args.play:
+        with open(args.play) as f:
+            saved = json.load(f)
+        print_pattern(saved["pattern"])
+        try:
+            send_pattern(saved["pattern"], saved["bpm"], port_name, args.loops)
+        except KeyboardInterrupt:
+            print("\nStopped.")
+        return
 
     # 2. Set up Claude client
     # Reads ANTHROPIC_API_KEY from environment automatically
@@ -222,7 +262,15 @@ def main():
             if confirm == "y":
                 loops = input("How many loops? [2]: ").strip()
                 loops = int(loops) if loops.isdigit() else 2
-                send_pattern(pattern, bpm, port_name, loops)
+                try:
+                    send_pattern(pattern, bpm, port_name, loops)
+                except KeyboardInterrupt:
+                    print("\nStopped.")
+
+            name = input("\nName to save this groove (Enter to skip): ").strip()
+            if name:
+                path = save_pattern(name, pattern, bpm)
+                print(f"Saved to {path}")
 
         except KeyboardInterrupt:
             print("\nStopped.")

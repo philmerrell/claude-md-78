@@ -47,6 +47,16 @@ Describe a groove (or 'quit'): four on the floor house beat with open hihats on 
 
 You'll see a visual grid of the pattern, confirm, and it plays on the RD-78.
 
+### Save and replay patterns
+
+After each groove, type a name to save it in `patterns/`, or press Enter to skip. Existing files are never overwritten; a repeated name gets a number added.
+
+Saved patterns play without an API key:
+
+```bash
+uv run python rd78_claude.py --play patterns/kick-kick-snare.json --loops 4
+```
+
 ## MIDI Note Map
 
 Sends on MIDI Channel 1. Note mapping from the [RD-78 MIDI implementation](http://notebook.zoeblade.com/Behringer_RD_MIDI_map.html):
