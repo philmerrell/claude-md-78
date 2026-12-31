@@ -57,6 +57,16 @@ Saved patterns play without an API key:
 uv run python rd78_claude.py --play patterns/kick-kick-snare.json --loops 4
 ```
 
+A pattern can have any number of steps, as long as every voice has the same number. Steps are 16th notes unless the file sets `"steps_per_beat"` (for example, `1` makes each step a full beat). In each row, `0` is a rest, `1` a normal hit, and `2`–`100` sets how hard the hit is.
+
+Add `--button` to start and stop the pattern with the RD-78's own start/stop button, at the tempo set on the machine:
+
+```bash
+uv run python rd78_claude.py --play patterns/kick-kick-snare.json --button
+```
+
+Select an empty pattern on the RD-78 first, or its own pattern plays at the same time. The script has to stay running; press Ctrl+C to quit.
+
 ## MIDI Note Map
 
 Sends on MIDI Channel 1. Note mapping from the [RD-78 MIDI implementation](http://notebook.zoeblade.com/Behringer_RD_MIDI_map.html):
